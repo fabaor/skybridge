@@ -1,0 +1,14 @@
+{
+  "locale": "en-US",
+  "hotkey": "option+g",
+  "targetApp": "",
+  "targetName": "the assistant",
+  "promptRole": "AXTextArea",
+  "promptDescription": "Prompt",
+  "submit": true,
+  "speakReplies": true,
+  "replyMode": "auto",
+  "userLabels": ["Você", "You"],
+  "userLabelPrefixes": ["Enviou mensagem", "Mensagem de"],
+  "uiLanguage": ""
+}

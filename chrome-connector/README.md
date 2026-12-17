@@ -1,0 +1,271 @@
+🇧🇷 [Versão em Português](README.pt-BR.md)
+
+# Skybridge · Chrome Connector
+
+Part of [Skybridge](../README.md). Originally published as [chrome-conector](https://github.com/fabaor/chrome-conector).
+
+A local Node.js bridge + Chrome extension (Manifest V3) that lets an agent — for example Grok Bot — act in your Chrome, **only while you have the extension turned on**.
+
+Created by **Fabio Rieger**.
+
+The extension starts **off**. While it is off, no command is executed.
+
+## Security warning
+
+Read this before installing.
+
+- This extension asks for the **debugger** permission and access to all sites. This is required to type, perform real mouse clicks, scroll, drag, use shortcuts and capture the full page. While it is on, whoever sends commands can read and control the tabs in your Chrome.
+- **Whoever has the token controls Chrome**, while the extension is on. Treat the token like a password.
+- **Never share the token**, and don't put it in a repository, screenshot, email or public chat. Each installation generates its own token; someone else's won't work for you, and yours shouldn't go anywhere.
+- The bridge listens **only** on `127.0.0.1` (your own computer). It is not open to the internet. Even so, any program on your machine that knows the token can send commands.
+- The connector starts **off**. Turn it on only when you want the agent to use Chrome; turn it off afterwards. For changes to accounts (sending, deleting, changing settings), a reasonable agreement is for the agent to ask for your OK first.
+- Use is **at your own risk**. This software is provided as is, without warranty — see the [MIT license](../LICENSE).
+
+## What you need
+
+- Google Chrome
+- [Node.js](https://nodejs.org/) 18 or newer (`node -v` in Terminal)
+
+## How to install
+
+### 1. Download the project
+
+Clone this repository or download the ZIP and unzip it into a permanent folder (the extension and the bridge will point to it).
+
+If the `extensao/icons/` folder doesn't have the four PNG files yet, generate the official icons:
+
+```bash
+node scripts/extract-icons.js
+```
+
+### 2. Start the local bridge
+
+In Terminal, inside this project's folder:
+
+```bash
+node bridge.js
+```
+
+It listens **only** on `http://127.0.0.1:8765`.
+
+On the first run, a random token is written to `~/.chrome-conector/token` (permission `600`). The token is also shown in Terminal. Leave that window open, or use the LaunchAgent below.
+
+### 3. (Optional, macOS) start the bridge at login
+
+To have the bridge start on its own when you log in to your Mac:
+
+1. In Terminal, note the path to Node and to the project folder:
+
+   ```bash
+   which node
+   pwd
+   ```
+
+2. Copy the template `macos/chrome-conector.plist.example` to `~/Library/LaunchAgents/com.skybridge.chrome-connector.plist`.
+3. Replace `CAMINHO_DO_NODE` and `CAMINHO_DO_PROJETO` with the real paths (no `~`; use the full path, for example `/Users/your-user/...`).
+4. Load the service:
+
+   ```bash
+   launchctl load ~/Library/LaunchAgents/com.skybridge.chrome-connector.plist
+   ```
+
+To disable it: `launchctl unload ~/Library/LaunchAgents/com.skybridge.chrome-connector.plist`.
+
+### 4. Install the extension in Chrome
+
+1. Open `chrome://extensions`
+2. Turn on **Developer mode** (top right corner)
+3. Click **Load unpacked**
+4. Choose the `extensao` folder of this project (the one containing `manifest.json`)
+
+### 5. Paste the token and turn it on
+
+1. Click the Chrome Conector icon in the Chrome toolbar
+2. Paste the token and click **Salvar token**
+3. Click **Ligar**
+
+While it is on, the icon shows the **ON** badge.
+
+## To turn it off
+
+Click the extension icon and then **Desligar**. The ON badge disappears and the agent stops acting in Chrome.
+
+To stop the bridge (if you started it in Terminal), go back to Terminal and press `Ctrl+C`. If you want, remove the extension in `chrome://extensions`.
+
+## Command-line usage
+
+Commands go to the bridge on your own computer (never over the internet). Example:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8765/cmd \
+  -H "X-Token: $(cat ~/.chrome-conector/token)" \
+  -H "Content-Type: application/json" \
+  -d '{"action":"list_tabs"}'
+```
+
+The bridge waits up to 60 seconds for the extension's response. If the extension is off, the command is not executed.
+
+## Actions
+
+All of them take the tab's `tabId`, except `list_tabs` and `open_url`. JSON examples for the `POST /cmd` body:
+
+**Tabs and navigation**
+
+```json
+{"action":"list_tabs"}
+{"action":"open_url","url":"https://example.com"}
+{"action":"switch_tab","tabId":123}
+{"action":"activate_tab","tabId":123}
+{"action":"close_tab","tabId":123}
+{"action":"navigate","tabId":123,"url":"https://example.com"}
+{"action":"back","tabId":123}
+{"action":"forward","tabId":123}
+{"action":"reload","tabId":123}
+```
+
+`switch_tab` and `activate_tab` do the same thing: they activate the tab and focus the window. `open_url` always opens a new tab.
+
+**Reading and filling**
+
+```json
+{"action":"read_page","tabId":123}
+{"action":"get_html","tabId":123,"selector":"#titulo"}
+{"action":"click","tabId":123,"selector":"#enviar"}
+{"action":"fill","tabId":123,"selector":"#nome","value":"Fabio"}
+{"action":"select_option","tabId":123,"selector":"#cor","value":"azul"}
+{"action":"type","tabId":123,"selector":"#editor","text":"linha1\nlinha2","clear":true}
+{"action":"wait","ms":500}
+```
+
+`click` uses a DOM click (sometimes not enough for Google Docs menus). `type` types with the real keyboard. Since 0.5.0, `fill` and `type` read the field afterwards and return `verified`: if the text did not stay there, the command fails with `ok:false`. In the text, `\n` becomes Enter. `get_html` returns the `outerHTML` (up to about 100 thousand characters; `selector` is optional).
+
+**Real mouse and keyboard** (Chrome shows the debugging bar)
+
+```json
+{"action":"mouse_click","tabId":123,"selector":"#menu-btn"}
+{"action":"mouse_click","tabId":123,"x":120,"y":80,"button":"right"}
+{"action":"mouse_click","tabId":123,"selector":"#item","clickCount":2}
+{"action":"mouse_move","tabId":123,"selector":"#hover"}
+{"action":"scroll","tabId":123,"selector":"#fim"}
+{"action":"scroll","tabId":123,"deltaY":800}
+{"action":"drag","tabId":123,"fromX":40,"fromY":40,"toX":300,"toY":80}
+{"action":"press_key","tabId":123,"key":"Enter"}
+{"action":"press_key","tabId":123,"key":"Cmd+A"}
+{"action":"press_key","tabId":123,"key":"Alt+/"}
+{"action":"press_key","tabId":123,"key":"c","modifiers":{"cmd":true}}
+```
+
+`mouse_click` accepts `selector` (the center of the element, including simple same-origin iframes) or screen `x`,`y`. Options: `button` (`left`, `right`, `middle`), `clickCount` (2 = double click) and `modifiers`. Shortcuts like Cmd+A / Cmd+C / Cmd+V use Chrome's editing commands when needed.
+
+**Screenshot and JavaScript**
+
+```json
+{"action":"screenshot","tabId":123}
+{"action":"screenshot","tabId":123,"full":true}
+{"action":"eval","tabId":123,"expression":"document.title"}
+```
+
+`screenshot` with `full:true` captures the whole page. The `eval` action runs JavaScript in the page and returns the result; it is powerful — use it only when the other actions aren't enough.
+
+There is no action to read cookies.
+
+**Batch of actions (`batch`) and waiting for an element (`wait_for`)**
+
+`batch` runs several steps in **a single request**, in order. Each step is a normal command. A step without `tabId` uses the tab from the previous step; after `open_url`, the following steps use the new tab. `open_url`, `navigate` and `reload` wait for the page to load before the next step.
+
+```json
+{
+  "action": "batch",
+  "stopOnError": true,
+  "steps": [
+    {"action": "open_url", "url": "https://example.com"},
+    {"action": "wait_for", "selector": "h1", "timeoutMs": 5000},
+    {"action": "read_page"}
+  ]
+}
+```
+
+The response contains `data.results`, one item per executed step, with `step` (index), `action`, `ok`, `ms` (duration) and `data` or `error`. With `stopOnError: true` (the default), the batch stops at the first failing step and later steps are not listed in `results` (`data.stopped: true`). With `stopOnError: false`, it runs to the end. If any step fails, the response has `ok: false`. Limits: up to 50 steps and about 280 seconds per batch (the bridge waits up to 300 seconds for a `batch`; up to 60 for other commands).
+
+`wait_for` waits for an element to appear on the page instead of a fixed pause. `timeoutMs` is optional (default 10,000, maximum 60,000). If the element does not appear in time, the step fails. It also works outside a batch.
+
+```json
+{"action":"wait_for","tabId":123,"selector":".resultado","timeoutMs":8000}
+```
+
+## What's new in version 0.5.0
+
+**Check after `fill` and `type`**
+
+After filling or typing, the connector reads the field and returns `verified`.
+
+- `verified:true`: the text is in the field.
+- If the text did not land (read-only field, a mask that drops letters, a character limit), the command returns `ok:false`, `verified:false` and `actual` with what stayed in the field.
+- `fill` refuses a disabled or read-only field, and a file field (for files, use `upload`).
+- `type` with Tab in the text does not check (focus moves to another field) and returns `verified:null`.
+- **Password field:** the check happens inside the page and returns only `verified` and `secret:true`. The value is never returned.
+
+**Page dialogs (alert, confirm, prompt)**
+
+A dialog freezes the tab. During `click`, `fill`, `select_option`, `upload`, `type`, `mouse_click` and `press_key`, the connector watches the tab. If the page opens a dialog, the command returns `ok:false` and `data.dialog` with the type, message and address. The connector **does not answer the dialog by itself**.
+
+```json
+{"action":"dialog","tabId":123}
+{"action":"dialog","tabId":123,"accept":false}
+{"action":"dialog","tabId":123,"accept":true}
+{"action":"dialog","tabId":123,"accept":true,"promptText":"texto"}
+```
+
+- Without `accept`: it only reports whether a dialog is open (`open`). If the tab does not respond and the dialog opened without the connector watching, it returns `open:null` and `unresponsive:true`.
+- With `accept`: it answers the dialog (OK or Cancel). Use it only when the request says so. The agent should ask for your OK before accepting a dialog that sends, deletes or confirms something.
+- Chrome limit: it can only answer a dialog that the connector saw open. Details of a dialog that opened earlier also do not appear. In those cases, you close the dialog yourself.
+- While a watched dialog is open, the debugging bar stays, and it goes away when the dialog closes.
+
+**Upload a file**
+
+```json
+{"action":"upload","tabId":123,"selector":"input[type=file]","path":"~/Downloads/exame.pdf"}
+{"action":"upload","tabId":123,"selector":"#anexos","paths":["~/a.pdf","~/b.png"]}
+```
+
+The bridge reads the file from the Mac disk (absolute path, or starting with `~/`), up to 10 MB per command. The extension puts the file in the field and checks the names (`names`, `sizes`). This only chooses the file. Submitting the form is a separate step. It also works inside `batch`.
+
+**Password saved in Chrome**
+
+```json
+{"action":"password_autofill","tabId":123}
+{"action":"password_autofill","tabId":123,"selector":"#senha"}
+```
+
+The extension cannot read Chrome's saved passwords, and no command reads, returns or stores a password. This action does what you would do. It clicks the password field and, if Chrome itself offers the saved password for the site, accepts the suggestion. Enter is sent only when Chrome is already showing the suggestion preview in the field. With no suggestion, nothing is sent and the command returns `ok:false` and "o Chrome não ofereceu senha salva".
+
+The response has only `filled` (whether the field is filled), `autofilled` (marked by Chrome), `usernameFilled` and `site`. If the field was already filled, it returns `alreadyFilled:true` without changing it. Only on http/https pages. It does not submit the form.
+
+## Tip: Google Docs
+
+Google Docs doesn't behave like a regular page.
+
+- To type in the body of the document, use the selector `.docs-texteventtarget-iframe` in the `type` action.
+- The title field is not the body: pressing Enter in the title doesn't return focus to the text.
+- The `click` action (DOM click) often fails in the menus. Prefer `mouse_move` followed by `mouse_click` — for example on the File menu (`#docs-file-menu`). Hover over the item before clicking.
+- The `eval` action may be blocked by Docs' Trusted Types.
+- A blank document that has never been edited may not exist in Drive yet; in that case, "Move to trash" is disabled.
+
+While mouse, keyboard or full-page screenshot actions run, Chrome shows the "is debugging this browser" bar. This is expected and goes away when the action finishes.
+
+## Permissions (why each one exists)
+
+The extension asks for the minimum it needs to work, but its reach is broad on purpose: it needs to read and click in any open tab.
+
+- **tabs** — list tabs, open an address and take a screenshot of the visible tab
+- **scripting** — read the page text, click and fill fields
+- **storage** — remember whether it is on/off and keep the token only on this computer
+- **activeTab** — helper permission when acting on the tab
+- **alarms** — wake the extension up every ~30 seconds, in case Chrome puts it to sleep while it is on
+- **debugger** — required to type, perform real mouse clicks, scroll, drag, use keyboard shortcuts, capture the full page and, since 0.5.0, to notice dialogs during `click`, `fill`, `select_option` and `upload`
+- **windows** — focus the window of the tab the agent is going to act on
+- **Access to all sites (`<all_urls>`)** — required to act on any open page and to talk to the bridge on `127.0.0.1`. Without it, the connector would only work on one fixed site
+
+## License
+
+[MIT](../LICENSE) — Copyright (c) 2026 Fabio Rieger.

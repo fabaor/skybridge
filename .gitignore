@@ -1,0 +1,35 @@
+# secrets and local state
+token
+.tabid
+.env
+.env.*
+*.pem
+*.key
+.chrome-conector/
+.skybridge/
+.skybridge-tmp/
+voice.json
+!voice-hotkey/voice.example.json
+
+# generated extension icons (node chrome-connector/scripts/extract-icons.js)
+chrome-connector/extensao/icons/*.png
+
+# compiled binaries and build output
+mac-connector/nativo/macax
+voice-hotkey/build/
+*.app/
+*.o
+*.dSYM/
+
+# dependencies
+node_modules/
+
+# logs and temp
+*.log
+*.err
+*.tmp
+*.bak
+
+# OS files
+.DS_Store
+._*
