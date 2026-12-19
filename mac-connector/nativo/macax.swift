@@ -44,7 +44,18 @@ func asAX(_ v: CFTypeRef?) -> AXUIElement? {
     return (v as! AXUIElement)
 }
 func axChildren(_ el: AXUIElement) -> [AXUIElement] { (axAttr(el, "AXChildren") as? [AXUIElement]) ?? [] }
-func axWindows(_ app: AXUIElement) -> [AXUIElement] { (axAttr(app, "AXWindows") as? [AXUIElement]) ?? [] }
+func axWindows(_ app: AXUIElement) -> [AXUIElement] {
+    var wins = (axAttr(app, "AXWindows") as? [AXUIElement]) ?? []
+    if !wins.isEmpty { return wins }
+    for attr in ["AXFocusedWindow", "AXMainWindow"] {
+        if let w = asAX(axAttr(app, attr)), !wins.contains(where: { CFEqual($0, w) }) { wins.append(w) }
+    }
+    if !wins.isEmpty { return wins }
+    for c in axChildren(app) where axString(c, "AXRole") == "AXWindow" {
+        wins.append(c)
+    }
+    return wins
+}
 func axString(_ el: AXUIElement, _ n: String) -> String? { axAttr(el, n) as? String }
 
 func axFrame(_ el: AXUIElement) -> CGRect? {
@@ -306,14 +317,32 @@ func aOpenApp(_ j: Json) throws -> Any {
     if sem.wait(timeout: .now() + timeout / 1000) == .timedOut { throw MErr("timeout abrindo \(q)") }
     if let e = oerr { throw MErr("falha ao abrir \(q): \(e.localizedDescription)") }
     guard let app = opened ?? findRunning(q) else { throw MErr("app nao apareceu: \(q)") }
+    if bool(j, "activate", true) {
+        app.activate(options: [.activateIgnoringOtherApps])
+    }
     var wins = 0
     if bool(j, "wait", true) {
         let ax = AXUIElementCreateApplication(app.processIdentifier)
+        var nudged = false
         while true {
             wins = axWindows(ax).count
             if wins > 0 { break }
+            if !nudged && nowMs() - t0 > 700 {
+                nudged = true
+                if let bid = app.bundleIdentifier {
+                    let osa = Process()
+                    osa.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                    osa.arguments = ["-e", "tell application id \"\(bid)\" to reopen", "-e", "tell application id \"\(bid)\" to activate"]
+                    try? osa.run()
+                    osa.waitUntilExit()
+                }
+                app.activate(options: [.activateIgnoringOtherApps])
+            }
             if nowMs() - t0 > timeout { throw MErr("\(app.localizedName ?? q) abriu mas nenhuma janela apareceu em \(Int(timeout)) ms (launched=\(!wasRunning))") }
-            usleep(30_000)
+            usleep(40_000)
+        }
+        if bool(j, "activate", true) {
+            app.activate(options: [.activateIgnoringOtherApps])
         }
     }
     var d = appJson(app)
@@ -436,6 +465,71 @@ func aFocus(_ j: Json) throws -> Any {
 func post(_ ev: CGEvent?, _ pid: pid_t?) {
     guard let ev = ev else { return }
     if let p = pid { ev.postToPid(p) } else { ev.post(tap: .cghidEventTap) }
+}
+
+// Teclado: postToPid NAO chega aos paineis Abrir/Salvar (processo XPC openAndSavePanelService).
+// Se o app alvo esta na frente (frontGuard garante isso quando "app" e passado), envia pelo HID,
+// que entrega ao campo realmente focado, inclusive dentro do painel.
+func postKeyboard(_ ev: CGEvent?, _ pid: pid_t?) {
+    guard let ev = ev else { return }
+    if let p = pid, NSWorkspace.shared.frontmostApplication?.processIdentifier != p {
+        ev.postToPid(p)
+    } else {
+        ev.post(tap: .cghidEventTap)
+    }
+}
+
+func pressComboHID(_ code: CGKeyCode, _ flags: CGEventFlags) {
+    for down in [true, false] {
+        let ev = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        ev?.flags = flags
+        ev?.post(tap: .cghidEventTap)
+    }
+}
+
+// Cola texto com Cmd+V pelo HID e restaura o clipboard anterior (todos os tipos).
+func pasteTextHID(_ text: String) {
+    let pb = NSPasteboard.general
+    var saved: [[NSPasteboard.PasteboardType: Data]] = []
+    for item in pb.pasteboardItems ?? [] {
+        var d: [NSPasteboard.PasteboardType: Data] = [:]
+        for t in item.types { if let data = item.data(forType: t) { d[t] = data } }
+        saved.append(d)
+    }
+    pb.clearContents()
+    pb.setString(text, forType: .string)
+    usleep(80_000)
+    pressComboHID(9, .maskCommand)
+    usleep(450_000)
+    pb.clearContents()
+    if !saved.isEmpty {
+        let items = saved.map { d -> NSPasteboardItem in
+            let it = NSPasteboardItem()
+            for (t, data) in d { it.setData(data, forType: t) }
+            return it
+        }
+        pb.writeObjects(items)
+    }
+}
+
+func isSettable(_ el: AXUIElement, _ attr: String) -> Bool {
+    var b = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(el, attr as CFString, &b) == .success && b.boolValue
+}
+
+// Procura um campo de texto editavel dentro do dialogo/painel aberto (ex.: busca do painel Abrir).
+func editableFieldIn(_ root: AXUIElement) -> AXUIElement? {
+    let walker = Walker(maxNodes: 3000, timeoutMs: 3000)
+    var found: AXUIElement? = nil
+    _ = walker.walk(root, "m", 0, 25) { el, _, _, inf in
+        let role = inf["role"] as? String ?? ""
+        if (role == "AXTextField" || role == "AXComboBox"), (inf["enabled"] as? Bool) != false, isSettable(el, "AXValue") {
+            found = el
+            return false
+        }
+        return true
+    }
+    return found
 }
 func targetPid(_ j: Json) throws -> pid_t? {
     guard AXIsProcessTrusted() else { throw MErr("sem permissao de Acessibilidade") }
@@ -570,7 +664,9 @@ func occurrences(_ s: String, _ t: String) -> Int { t.isEmpty ? 0 : s.components
 func aType(_ j: Json) throws -> Any {
     guard let text = str(j, "text") else { throw MErr("falta text") }
     let pid = try targetPid(j)
-    let notes = try frontGuard(j)
+    var jd = j
+    if jd["allowDialog"] == nil { jd["allowDialog"] = true } // digitar e para o campo focado, mesmo em dialogo/painel
+    let notes = try frontGuard(jd)
     let verify = bool(j, "verify", true)
     let apid = try axPid(j)
     let norm: (String) -> String = { $0.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n") }
@@ -585,7 +681,7 @@ func aType(_ j: Json) throws -> Any {
         for down in [true, false] {
             let ev = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
             ev?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-            post(ev, pid)
+            postKeyboard(ev, pid)
         }
         i = end
         usleep(8_000)
@@ -612,9 +708,39 @@ func aType(_ j: Json) throws -> Any {
         }
         if nowMs() - t0 > 400 { break }
     }
-    if !exposes { d["verified"] = false; d["reason"] = "o elemento focado (\(role.isEmpty ? "?" : role)) nao expoe AXValue; nao deu para conferir"; return d }
-    let tail = String((last ?? "").suffix(80))
-    throw MErr("digitou \(text.count) caracteres, mas o texto nao apareceu no campo focado (\(role)); valor lido termina em: \"\(tail)\" (\((last ?? "").count) caracteres). O foco pode estar em outro lugar")
+    // Fallback (paineis Abrir/Salvar ignoram keyboardSetUnicodeString): cola com Cmd+V via HID.
+    let modal = findActiveModal(nil, AXUIElementCreateApplication(apid))
+    var focus = focusedEl(apid)
+    var focusRole = focus.flatMap { axString($0, "AXRole") } ?? ""
+    if let f = focus, !(["AXTextField", "AXTextArea", "AXComboBox"].contains(focusRole)), let (m, _) = modal,
+       let field = editableFieldIn(m) {
+        // foco esta numa lista do painel: leva o foco para o campo de texto do painel
+        if AXUIElementSetAttributeValue(field, "AXFocused" as CFString, kCFBooleanTrue) == .success {
+            usleep(150_000)
+            focus = focusedEl(apid) ?? field
+            focusRole = axString(focus!, "AXRole") ?? ""
+            d["focusedField"] = true
+        }
+        _ = f
+    }
+    let beforePaste = focus.flatMap { valueText($0) }.map(norm)
+    pasteTextHID(text)
+    usleep(200_000)
+    d["method"] = "paste"
+    if verify {
+        let after = (focusedEl(apid) ?? focus).flatMap { valueText($0) }.map(norm)
+        if let a = after, occurrences(a, want) > occurrences(beforePaste ?? "", want) {
+            d["verified"] = true; d["valueLength"] = a.count; return d
+        }
+        if let a = after, a.contains(want) { d["verified"] = true; d["valueLength"] = a.count; return d }
+        if after == nil {
+            d["verified"] = false
+            d["reason"] = "colei o texto com Cmd+V, mas o elemento focado (\(focusRole.isEmpty ? "?" : focusRole)) nao permite conferir; confira com ver_tela_mac"
+            return d
+        }
+        throw MErr("tentei digitar e colar \(text.count) caracteres, mas o texto nao apareceu no campo focado (\(focusRole)); valor lido: \"\(String((after ?? "").suffix(80)))\"")
+    }
+    return d
 }
 
 let keyCodes: [String: CGKeyCode] = [
@@ -623,12 +749,18 @@ let keyCodes: [String: CGKeyCode] = [
     "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "return": 36, "enter": 36, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41,
     "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "tab": 48, "space": 49, "`": 50, "delete": 51, "backspace": 51,
     "escape": 53, "esc": 53, "forwarddelete": 117, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
-    "left": 123, "right": 124, "down": 125, "up": 126,
+    "left": 123, "arrowleft": 123, "right": 124, "arrowright": 124, "down": 125, "arrowdown": 125, "up": 126, "arrowup": 126, "del": 51,
     "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111]
 
 func aKey(_ j: Json) throws -> Any {
-    guard let combo = str(j, "combo") ?? str(j, "keys") else { throw MErr("falta combo (ex: cmd+n)") }
-    let parts = combo.lowercased().split(separator: "+").map(String.init)
+    var rawCombo = str(j, "combo") ?? str(j, "keys") ?? str(j, "key")
+    if let rc = rawCombo, let mods = j["modifiers"] as? [String], !mods.isEmpty, !rc.contains("+") {
+        rawCombo = (mods + [rc]).joined(separator: "+")
+    }
+    guard let combo = rawCombo?.trimmingCharacters(in: .whitespacesAndNewlines), !combo.isEmpty else {
+        throw MErr("falta combo (ex: cmd+n)")
+    }
+    let parts = combo.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     guard let k = parts.last, let code = keyCodes[k] else { throw MErr("tecla desconhecida em: \(combo)") }
     var flags: CGEventFlags = []
     for m in parts.dropLast() {
@@ -642,13 +774,15 @@ func aKey(_ j: Json) throws -> Any {
         }
     }
     let pid = try targetPid(j)
-    let notes = try frontGuard(j)
+    var jd = j
+    if jd["allowDialog"] == nil { jd["allowDialog"] = true } // atalhos como cmd+shift+g / cmd+f agem no dialogo aberto
+    let notes = try frontGuard(jd)
     let apid = try axPid(j)
     let before = focusedEl(apid)
     for down in [true, false] {
         let ev = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
         ev?.flags = flags
-        post(ev, pid)
+        postKeyboard(ev, pid)
     }
     var d: Json = ["key": combo]
     if !notes.isEmpty { d["minimizadas"] = notes }
@@ -668,7 +802,7 @@ func aClickAt(_ j: Json) throws -> Any {
     guard let x = dbl(j, "x"), let y = dbl(j, "y") else { throw MErr("falta x e y") }
     let p = CGPoint(x: x, y: y)
     let right = str(j, "button") == "right"
-    let n = int(j, "clicks") ?? 1
+    let n = int(j, "clicks") ?? (bool(j, "doubleClick", false) ? 2 : 1)
     let (dt, ut, btn): (CGEventType, CGEventType, CGMouseButton) = right ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
     CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
     usleep(20_000)
@@ -679,7 +813,7 @@ func aClickAt(_ j: Json) throws -> Any {
             ev?.post(tap: .cghidEventTap)
         }
     }
-    return ["clicked": [Int(x), Int(y)], "clicks": n] as Json
+    return ["ok": true, "x": Int(x), "y": Int(y), "clicked": [Int(x), Int(y)], "clicks": n] as Json
 }
 
 // menus: sem path lista a barra; com path lista o submenu; com press:true executa o item final.
@@ -794,10 +928,292 @@ func aOcr(_ j: Json) throws -> Any {
             "text": lines.joined(separator: "\n"), "items": items] as Json
 }
 
+// MARK: cliques numerados
+struct MarkCand {
+    let path: String
+    let role: String
+    let text: String
+    let vis: CGRect
+}
+let markRoles: Set<String> = ["AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton",
+    "AXComboBox", "AXTextField", "AXTextArea", "AXSlider", "AXDisclosureTriangle", "AXIncrementor", "AXColorWell",
+    "AXSwitch", "AXTab", "AXMenuItem", "AXRow"]
+let markSkipRoles: Set<String> = ["AXWindow", "AXSheet", "AXScrollBar", "AXMenuBar", "AXMenu", "AXToolbar", "AXApplication", "AXSplitGroup"]
+
+func descendantText(_ el: AXUIElement, _ depth: Int) -> String {
+    if depth < 0 { return "" }
+    for k in axChildren(el) {
+        if axString(k, "AXRole") == "AXStaticText", let v = axString(k, "AXValue"), !v.isEmpty { return v }
+        let t = descendantText(k, depth - 1)
+        if !t.isEmpty { return t }
+    }
+    return ""
+}
+
+func rectArea(_ r: CGRect) -> CGFloat { max(0, r.width) * max(0, r.height) }
+func rectJson(_ r: CGRect) -> [String: Int] {
+    ["x": Int(r.minX.rounded()), "y": Int(r.minY.rounded()), "width": Int(r.width.rounded()), "height": Int(r.height.rounded())]
+}
+
+// Mantem os clicaveis visiveis dentro da area; descarta duplicatas (mesmo retangulo ou quase) ficando com o mais interno.
+func filterMarks(_ cands: [MarkCand], limit: Int) -> [MarkCand] {
+    func nested(_ a: MarkCand, _ b: MarkCand) -> Bool {
+        a.path != b.path && (b.path.hasPrefix(a.path + "/") || a.path.hasPrefix(b.path + "/"))
+    }
+    let sorted = cands.sorted { a, b in
+        let aa = cands.contains { $0.path != a.path && $0.path.hasPrefix(a.path + "/") }
+        let bb = cands.contains { $0.path != b.path && $0.path.hasPrefix(b.path + "/") }
+        if aa != bb { return !aa }
+        return rectArea(a.vis) < rectArea(b.vis)
+    }
+    var kept: [MarkCand] = []
+    for c in sorted {
+        let dup = kept.contains { k in
+            if nested(k, c) && abs(k.vis.midX - c.vis.midX) <= 3 && abs(k.vis.midY - c.vis.midY) <= 3 { return true }
+            let inter = rectArea(k.vis.intersection(c.vis))
+            let union = rectArea(k.vis) + rectArea(c.vis) - inter
+            return union > 0 && inter / union > 0.85
+        }
+        if !dup { kept.append(c) }
+    }
+    // ordem de leitura: mesma linha quando os centros verticais estao a ate 10 pt
+    let byY = kept.sorted { $0.vis.midY != $1.vis.midY ? $0.vis.midY < $1.vis.midY : $0.vis.minX < $1.vis.minX }
+    var rows: [[MarkCand]] = []
+    for c in byY {
+        if let first = rows.last?.first, abs(c.vis.midY - first.vis.midY) <= 10 { rows[rows.count - 1].append(c) }
+        else { rows.append([c]) }
+    }
+    return Array(rows.flatMap { $0.sorted { $0.vis.minX < $1.vis.minX } }.prefix(limit))
+}
+
+func findActiveModal(_ win: AXUIElement?, _ app: AXUIElement) -> (AXUIElement, String)? {
+    let modalSubroles: Set<String> = ["AXSheet", "AXDialog", "AXSystemDialog"]
+    func sheetsIn(_ w: AXUIElement, _ wp: String) -> (AXUIElement, String)? {
+        if let sheets = axAttr(w, "AXSheets") as? [AXUIElement], let sh = sheets.first, let f = axFrame(sh), f.width > 20, f.height > 20 {
+            return (sh, wp + "/sheet")
+        }
+        for (idx, ch) in axChildren(w).enumerated() {
+            let role = axString(ch, "AXRole") ?? ""
+            let sub = axString(ch, "AXSubrole") ?? ""
+            if (role == "AXSheet" || modalSubroles.contains(sub)), let f = axFrame(ch), f.width > 20, f.height > 20 {
+                return (ch, wp + "/\(idx)")
+            }
+        }
+        return nil
+    }
+    if let w = win {
+        if let m = sheetsIn(w, "w0") { return m }
+        let sub = axString(w, "AXSubrole") ?? ""
+        let role = axString(w, "AXRole") ?? ""
+        if role == "AXSheet" || modalSubroles.contains(sub) { return (w, "w0") }
+    }
+    for (i, w) in axWindows(app).enumerated() {
+        if let m = sheetsIn(w, "w\(i)") { return m }
+    }
+    for (i, w) in axWindows(app).enumerated() {
+        let sub = axString(w, "AXSubrole") ?? ""
+        let role = axString(w, "AXRole") ?? ""
+        let ident = axString(w, "AXIdentifier") ?? ""
+        if role == "AXSheet" || modalSubroles.contains(sub) || ident.contains("open-panel") || ident.contains("save-panel") {
+            if let f = axFrame(w), f.width > 20, f.height > 20 { return (w, "w\(i)") }
+        }
+    }
+    return nil
+}
+
+func collectMarks(_ j: Json, _ c: Ctx) throws -> (target: String, area: CGRect, origin: CGPoint, args: [String], marks: [MarkCand], modal: Bool) {
+    var origin = CGPoint.zero
+    var args = ["-x", "-o"]
+    var target = "screen"
+    var root: AXUIElement
+    var rp: String
+    if bool(j, "screen", false) {
+        let b = CGDisplayBounds(CGMainDisplayID())
+        origin = b.origin
+        args += ["-m"]
+        root = c.ax; rp = "a"
+    } else {
+        let (i, w) = try pickWindow(j, c)
+        guard let f = axFrame(w) else { throw MErr("janela sem frame") }
+        guard let id = windowID(pid: c.run.processIdentifier, frame: f) else {
+            throw MErr("janela nao esta visivel na tela (minimizada ou em outro Espaco)")
+        }
+        args += ["-l\(id)"]
+        origin = f.origin
+        root = w; rp = "w\(i)"
+        target = "window w\(i) de \(c.run.localizedName ?? "")"
+    }
+    var area = CGRect(origin: origin, size: CGDisplayBounds(CGMainDisplayID()).size)
+    if !bool(j, "screen", false) {
+        guard let f = axFrame(root) else { throw MErr("janela sem frame") }
+        area = f
+    }
+    var isModal = false
+    if let (modalEl, modalPath) = findActiveModal(bool(j, "screen", false) ? nil : root, c.ax) {
+        root = modalEl
+        rp = modalPath
+        isModal = true
+        if let mf = axFrame(modalEl), mf.width > 20, mf.height > 20 {
+            // Atualiza area/origin/captura para o retangulo real do modal (AXSheet / AXDialog / NSOpenPanel)
+            area = mf
+            origin = mf.origin
+            if let mid = windowID(pid: c.run.processIdentifier, frame: mf) {
+                args = ["-x", "-o", "-l\(mid)"]
+            } else {
+                args = ["-x", "-o", "-R\(Int(mf.minX.rounded())),\(Int(mf.minY.rounded())),\(Int(mf.width.rounded())),\(Int(mf.height.rounded()))"]
+            }
+            target = target + " [modal]"
+        }
+    }
+    var cands: [MarkCand] = []
+    let walker = Walker(maxNodes: int(j, "maxNodes") ?? 6000, timeoutMs: dbl(j, "searchMs") ?? 8000)
+    _ = walker.walk(root, rp, 0, int(j, "depth") ?? 30) { el, p, _, inf in
+        let role = inf["role"] as? String ?? ""
+        if role == "AXMenuBar" || role == "AXMenu" { return false } // menus fechados nao aparecem no print
+        guard let f = inf["frame"] as? [Int], f.count == 4 else { return true }
+        let frame = CGRect(x: f[0], y: f[1], width: f[2], height: f[3])
+        if frame.width < 3 || frame.height < 3 { return true }
+        if (inf["enabled"] as? Bool) == false { return true }
+        var clickableRole = markRoles.contains(role)
+        if !clickableRole && !markSkipRoles.contains(role) && role != "AXStaticText" {
+            var acts: CFArray?
+            AXUIElementCopyActionNames(el, &acts)
+            clickableRole = ((acts as? [String]) ?? []).contains("AXPress")
+        }
+        guard clickableRole else { return true }
+        let vis = frame.intersection(area)
+        if vis.isNull || vis.width < 3 || vis.height < 3 { return true }
+        // coberto por outra coisa (outra janela, popover): o elemento sob o centro precisa ser ele ou um descendente
+        // Em modais (AXSheet / NSOpenPanel XPC), pula hit-test pois o modal ja esta na frente e XPC quebra CFEqual
+        var hitEl: AXUIElement?
+        if !isModal, AXUIElementCopyElementAtPosition(c.ax, Float(vis.midX), Float(vis.midY), &hitEl) == .success, let h = hitEl {
+            var cur: AXUIElement? = h
+            var related = false
+            for _ in 0..<12 {
+                guard let e = cur else { break }
+                if CFEqual(e, el) { related = true; break }
+                cur = asAX(axAttr(e, "AXParent"))
+            }
+            if !related { return true }
+        }
+        let field = ["AXTextField", "AXTextArea", "AXComboBox"].contains(role)
+        var text = (inf["title"] as? String) ?? (inf["desc"] as? String) ?? (field ? (inf["value"] as? String ?? "") : "")
+        if text.isEmpty && (role == "AXRow" || role == "AXCell") { text = descendantText(el, 3) }
+        cands.append(MarkCand(path: p, role: role, text: String(text.prefix(80)), vis: vis))
+        return true
+    }
+    let marks = filterMarks(cands, limit: int(j, "limit") ?? 150)
+    return (target, area, origin, args, marks, isModal)
+}
+
+func drawMarks(_ img: CGImage, _ marks: [MarkCand], origin: CGPoint, area: CGRect) throws -> Data {
+    let w = img.width, h = img.height
+    let scale = CGFloat(w) / max(1, area.width)
+    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        throw MErr("nao consegui preparar a imagem")
+    }
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+    for (i, m) in marks.enumerated() {
+        let n = i + 1
+        let label = NSAttributedString(string: String(n), attributes: [
+            .font: NSFont.boldSystemFont(ofSize: (n >= 100 ? 10 : 12) * scale),
+            .foregroundColor: NSColor.black,
+        ])
+        let ts = label.size()
+        let padX = 3 * scale, padY = 2 * scale
+        let bw = max(ts.width + padX * 2, 16 * scale), bh = ts.height + padY * 2
+        // canto superior esquerdo do elemento, um pouco para fora; coordenadas da imagem com origem embaixo (CG)
+        let left = (m.vis.minX - origin.x) * scale
+        let top = (m.vis.minY - origin.y) * scale
+        var x = left - bw * 0.6
+        var yTop = top - bh * 0.6
+        x = max(2, min(x, CGFloat(w) - bw - 2))
+        yTop = max(2, min(yTop, CGFloat(h) - bh - 2))
+        let rect = CGRect(x: x, y: CGFloat(h) - yTop - bh, width: bw, height: bh)
+        let outline = NSBezierPath(roundedRect: rect.insetBy(dx: -1.5 * scale, dy: -1.5 * scale), xRadius: 4 * scale, yRadius: 4 * scale)
+        NSColor.white.setFill(); outline.fill()
+        let badge = NSBezierPath(roundedRect: rect, xRadius: 3 * scale, yRadius: 3 * scale)
+        NSColor(calibratedRed: 1, green: 0.83, blue: 0, alpha: 1).setFill(); badge.fill()
+        NSColor.black.setStroke(); badge.lineWidth = 1.5 * scale; badge.stroke()
+        label.draw(at: CGPoint(x: rect.midX - ts.width / 2, y: rect.midY - ts.height / 2))
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    guard let out = ctx.makeImage(), let png = NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:]) else {
+        throw MErr("nao consegui gerar o PNG")
+    }
+    return png
+}
+
+func marksDir() -> String {
+    let d = NSHomeDirectory() + "/.skybridge-tmp"
+    try? FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true)
+    return d
+}
+func expandPath(_ p: String) -> String { (p as NSString).expandingTildeInPath }
+
+func aNumberedScreenshot(_ j: Json) throws -> Any {
+    guard CGPreflightScreenCaptureAccess() else { throw MErr("sem permissao de Gravacao de Tela para este processo (rode a acao status)") }
+    let c = try ctx(j)
+    let r = try collectMarks(j, c)
+    let tmp = NSTemporaryDirectory() + "macax-\(UUID().uuidString).png"
+    defer { try? FileManager.default.removeItem(atPath: tmp) }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    p.arguments = r.args + [tmp]
+    try p.run(); p.waitUntilExit()
+    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: tmp) as CFURL, nil),
+          let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+        throw MErr("print falhou (confira a permissao de Gravacao de Tela)")
+    }
+    let outPath = expandPath(str(j, "out") ?? (marksDir() + "/cliques-numerados.png"))
+    let mapPath = expandPath(str(j, "map") ?? (marksDir() + "/cliques-numerados.json"))
+    try drawMarks(img, r.marks, origin: r.origin, area: r.area).write(to: URL(fileURLWithPath: outPath))
+    var items: [Json] = []
+    for (i, m) in r.marks.enumerated() {
+        items.append(["number": i + 1, "role": m.role, "text": m.text, "path": m.path,
+                      "cx": Int(m.vis.midX.rounded()), "cy": Int(m.vis.midY.rounded()), "rect": rectJson(m.vis)])
+    }
+    let map: Json = ["app": c.run.localizedName ?? "", "pid": Int(c.run.processIdentifier), "target": r.target, "modal": r.modal,
+                     "image": outPath, "createdAt": ISO8601DateFormatter().string(from: Date()), "count": items.count, "items": items]
+    let data = try JSONSerialization.data(withJSONObject: map, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    try data.write(to: URL(fileURLWithPath: mapPath))
+    var out = map
+    out["map"] = mapPath
+    out["imagePx"] = [img.width, img.height]
+    return out
+}
+
+func aClickNumber(_ j: Json) throws -> Any {
+    guard let n = int(j, "number") ?? int(j, "n"), n >= 1 else { throw MErr("falta number (inteiro a partir de 1)") }
+    let mapPath = expandPath(str(j, "map") ?? (marksDir() + "/cliques-numerados.json"))
+    guard let data = FileManager.default.contents(atPath: mapPath),
+          let map = (try? JSONSerialization.jsonObject(with: data)) as? Json,
+          let items = map["items"] as? [Json] else {
+        throw MErr("ainda nao ha print numerado (\(mapPath)); rode numbered_screenshot antes")
+    }
+    guard let item = items.first(where: { ($0["number"] as? Int) == n }) else {
+        throw MErr("numero \(n) nao existe no ultimo print numerado (1 a \(items.count))")
+    }
+    guard let cx = dbl(item, "cx"), let cy = dbl(item, "cy") else { throw MErr("item \(n) sem coordenadas no mapa") }
+    var d: Json = ["number": n, "role": item["role"] ?? "", "text": item["text"] ?? "", "path": item["path"] ?? ""]
+    if bool(j, "dry", false) { d["wouldClick"] = [Int(cx), Int(cy)]; return d }
+    var click: Json = ["x": cx, "y": cy]
+    if let b = str(j, "button") { click["button"] = b }
+    if let k = int(j, "clicks") { click["clicks"] = k }
+    if bool(j, "doubleClick", false) { click["clicks"] = 2 }
+    let res = try aClickAt(click) as? Json ?? [:]
+    for (k, v) in res { d[k] = v }
+    return d
+}
+
 // MARK: despacho
 let handlers: [String: (Json) throws -> Any] = [
     "status": aStatus, "apps": aApps, "open_app": aOpenApp, "windows": aWindows, "tree": aTree, "find": aFind, "press": aPress,
-    "focus": aFocus, "type": aType, "key": aKey, "menu": aMenu, "wait_for": aWaitFor, "ocr": aOcr, "click_at": aClickAt, "enable_ax": aEnableAx,
+    "focus": aFocus, "type": aType, "key": aKey, "menu": aMenu, "wait_for": aWaitFor, "ocr": aOcr, "click_at": aClickAt, "click": aClickAt, "enable_ax": aEnableAx,
+    "numbered_screenshot": aNumberedScreenshot, "click_number": aClickNumber,
     "sleep": { j in usleep(UInt32((dbl(j, "ms") ?? 100) * 1000)); return ["slept": dbl(j, "ms") ?? 100] as Json },
 ]
 

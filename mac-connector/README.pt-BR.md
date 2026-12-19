@@ -107,6 +107,8 @@ Lê ou usa a janela que está na frente.
 
 `ativar` traz um app para a frente. Use isso antes de clicar, para não acertar outra janela.
 
+`ui.sh numerar` tira um print da janela da frente com os elementos clicáveis numerados, e `ui.sh clicar-numero <N>` clica no item `N`. Os dois usam o `macax` (precisa estar compilado) e, com um nome de app, `ui.sh numerar "Finder"` usa a janela desse app.
+
 ### `macax` (novo, em Swift)
 
 O `macax` é um ajudante nativo, escrito em Swift e usando só frameworks da Apple, que lê e usa qualquer app do Mac pela árvore de Acessibilidade (AX). Ele faz o mesmo tipo de coisa que o `ui.sh`, mas muito mais rápido: o `ui.sh` usa osascript/System Events e leva segundos (às vezes dezenas de segundos) para ler uma janela, enquanto o `macax` responde em milissegundos e não precisa de nenhum processo rodando em segundo plano.
@@ -150,6 +152,8 @@ cd nativo
 | `enable_ax` | liga a Acessibilidade completa em apps Electron (já é automático) |
 | `ocr` | lê o texto da tela com o Vision da Apple |
 | `click_at` | clica em um ponto da tela (plano B para apps sem Acessibilidade) |
+| `numbered_screenshot` | print da janela com os elementos clicáveis numerados; salva a imagem e o mapa dos números |
+| `click_number` | clica no item `number` do último print numerado |
 | `sleep` | espera alguns milissegundos |
 
 **Lote (batch).** Vários passos numa chamada só. Os campos de fora, como `app`, valem de padrão para todos os passos, e o lote para no primeiro erro (`stopOnError` é `true` por padrão):

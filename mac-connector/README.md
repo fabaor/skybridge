@@ -107,6 +107,8 @@ Reads or uses the window that is in front.
 
 `ativar` brings an app to the front. Use it before clicking, so you don't hit another window.
 
+`ui.sh numerar` takes a screenshot of the front window with the clickable elements numbered, and `ui.sh clicar-numero <N>` clicks item `N`. Both use `macax` (it must be compiled); with an app name, `ui.sh numerar "Finder"` uses that app's window.
+
 ### `macax` (new, in Swift)
 
 `macax` is a native helper, written in Swift and using only Apple frameworks, that reads and uses any Mac app through the Accessibility (AX) tree. It does the same kind of thing as `ui.sh`, but much faster: `ui.sh` uses osascript/System Events and takes seconds (sometimes tens of seconds) to read a window, while `macax` answers in milliseconds and needs no background process.
@@ -150,6 +152,8 @@ cd nativo
 | `enable_ax` | turns on full Accessibility in Electron apps (already automatic) |
 | `ocr` | reads on-screen text with Apple's Vision |
 | `click_at` | clicks a screen point (fallback for apps without Accessibility) |
+| `numbered_screenshot` | screenshot of the window with the clickable elements numbered; saves the image and the number map |
+| `click_number` | clicks item `number` from the latest numbered screenshot |
 | `sleep` | waits a few milliseconds |
 
 **Batch.** Several steps in a single call. Top-level fields, such as `app`, are defaults for every step, and the batch stops at the first error (`stopOnError` is `true` by default):
