@@ -1,0 +1,11 @@
+{
+  "name": "skybridge-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Servidor MCP nativo do Skybridge: Chrome Conector e Mac Conector (macax) como ferramentas MCP, sem dependências.",
+  "author": "Fabio Rieger",
+  "license": "MIT",
+  "bin": { "skybridge-mcp": "server.js" },
+  "main": "server.js",
+  "engines": { "node": ">=18" }
+}
