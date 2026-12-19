@@ -169,6 +169,21 @@ Todas recebem o `tabId` da aba, exceto `list_tabs` e `open_url`. Exemplos de JSO
 
 Não há ação para ler cookies.
 
+**Cliques numerados**
+
+Quando um botão ou link não tem seletor fácil, peça um print com os elementos clicáveis numerados, veja o número e clique por ele.
+
+```json
+{"action":"numbered_screenshot","tabId":123}
+{"action":"click_number","tabId":123,"number":7}
+{"action":"click_number","tabId":123,"number":7,"doubleClick":true}
+{"action":"click_number","tabId":123,"number":4,"focus":true}
+```
+
+`numbered_screenshot` acha os elementos clicáveis visíveis na parte da página que está na tela (botões, links, campos, selects, `[role]` interativo, `contenteditable`, elementos com `onclick` ou `cursor: pointer`), inclusive em iframes da mesma origem e shadow DOM aberto. Deixa de fora o que está oculto, desabilitado, fora da tela, coberto por outro elemento ou repetido. Desenha crachás amarelos numerados (`1`, `2`, `3`…) em ordem de leitura, tira o print da aba em PNG e remove os crachás logo em seguida, mesmo se der erro. Devolve `dataUrl` (o print numerado) e `elements`, uma lista com `number`, `tag`, `role`, `text`, `cx`, `cy` (centro, em pixels CSS da aba) e `rect`. O mapa fica guardado por aba. Máximo de 150 números.
+
+`click_number` clica no centro do item `number` do último print numerado daquela aba, com o mouse de verdade. `doubleClick:true` dá clique duplo; `focus:true` só coloca o foco no elemento, sem clicar. Dá erro claro se ainda não houve `numbered_screenshot` na aba, se o número não existe ou se a página mudou ou rolou desde o print (nesse caso, tire outro print numerado). Mudar só o `#` do endereço não invalida o mapa.
+
 **Lote de ações (`batch`) e espera por elemento (`wait_for`)**
 
 `batch` executa vários passos em **um único pedido**, na ordem. Cada passo é um comando normal. Um passo sem `tabId` usa a aba do passo anterior; depois de `open_url`, os passos seguintes usam a aba nova. `open_url`, `navigate` e `reload` esperam a página carregar antes do próximo passo.
@@ -192,6 +207,27 @@ A resposta traz `data.results`, um item por passo executado, com `step` (posiç�
 ```json
 {"action":"wait_for","tabId":123,"selector":".resultado","timeoutMs":8000}
 ```
+
+**Receitas: ensinar fazendo (gravar e repetir)**
+
+Você faz uma tarefa uma vez no Chrome e o conector grava os passos como uma receita com nome. Depois é só mandar repetir.
+
+```json
+{"action":"record_start","name":"meu-fluxo"}
+{"action":"record_status"}
+{"action":"record_stop"}
+{"action":"recipe_list"}
+{"action":"recipe_run","name":"meu-fluxo","vars":{"senha":"..."}}
+{"action":"recipe_delete","name":"meu-fluxo"}
+```
+
+1. `record_start` começa a gravar na aba ativa (ou na `tabId` informada). O nome aceita só letras minúsculas, números, `-` e `_`. Aparece uma pílula `● Gravando: meu-fluxo [Parar]` no canto superior direito da página.
+2. Faça a tarefa normalmente: cliques, campos, selects, Enter e links que mudam de página. A gravação continua na página nova da mesma aba.
+3. Para terminar, clique em **Parar** na pílula ou mande `record_stop`. A receita fica em `~/.chrome-conector/receitas/<nome>.json`.
+
+Os passos gravados são `click`, `fill` (um por campo, com o valor final), `select`, `press` (Enter) e `navigate`. Cada um guarda `id`, `name`, `aria-label`, `placeholder`, seletor, texto e posição, para reencontrar o elemento depois. **Campo de senha nunca é gravado com o valor real:** fica `{{senha}}` com `isPassword: true`.
+
+`recipe_run` repete a receita na aba ativa (ou na `tabId`). Opções: `navigate: true` abre antes o endereço onde a gravação começou; `stepDelayMs` é a pausa entre passos (padrão 300); `vars` troca os marcadores `{{chave}}`. Se faltar uma variável, como `{{senha}}`, nada é executado e volta um erro dizendo qual falta. A resposta traz um relatório passo a passo (`report`, com `by` dizendo como o elemento foi achado) e para no primeiro passo que falhar. `recipe_list` lista as receitas salvas e `recipe_delete` apaga uma.
 
 ## Novidades da versão 0.5.0
 
