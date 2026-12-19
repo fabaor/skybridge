@@ -8,7 +8,51 @@
   "submit": true,
   "speakReplies": true,
   "replyMode": "auto",
-  "userLabels": ["Você", "You"],
-  "userLabelPrefixes": ["Enviou mensagem", "Mensagem de"],
-  "uiLanguage": ""
+  "userLabels": [
+    "Você",
+    "You"
+  ],
+  "userLabelPrefixes": [
+    "Enviou mensagem",
+    "Mensagem de"
+  ],
+  "uiLanguage": "",
+  "replyReadMode": "next_only",
+  "routing": {
+    "enabled": true,
+    "switchShortcut": "cmd+k",
+    "openPaletteDelayMs": 260,
+    "queryDelayMs": 250,
+    "selectResultDelayMs": 420,
+    "allowDynamicTargets": true,
+    "routes": [
+      {
+        "name": "Assistant",
+        "query": "Assistant",
+        "aliases": [
+          "assistente"
+        ],
+        "speak": null
+      },
+      {
+        "name": "Research",
+        "query": "Research",
+        "aliases": [
+          "pesquisa",
+          "pesquisador"
+        ],
+        "speak": null
+      },
+      {
+        "name": "Support",
+        "query": "Support",
+        "aliases": [
+          "suporte"
+        ],
+        "speak": false
+      }
+    ]
+  },
+  "autoSendSilenceSeconds": 0,
+  "continuousConversation": false
 }
